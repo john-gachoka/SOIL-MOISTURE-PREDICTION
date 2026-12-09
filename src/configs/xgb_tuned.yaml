@@ -1,0 +1,47 @@
+# src/configs/xgb_tuned.yaml
+
+# Objective 2: XGBoost Tuned
+# Train: 1995-2014, Validate: 2015-2025
+# Target: SM_ROOTZONE (thickness-weighted mean of SM_L2, SM_L3, SM_L4)
+# Features: Climate + Vegetation + Terrain only. No SM layers (prevents leakage).
+
+model_type: "xgb"
+run_id: "xgb_tuned_v1"
+
+# Hyperparameters for xgboost.XGBRegressor
+params:
+  n_estimators: 500
+  max_depth: 6                 # Shallower than RF, XGBoost learns greedily
+  learning_rate: 0.05          # Slower learning rate + more trees = better generalization
+  subsample: 0.8               # Row subsampling per tree
+  colsample_bytree: 0.8        # Feature subsampling per tree
+  min_child_weight: 3          # Analogous to min_samples_leaf
+  tree_method: "hist"          # Much faster and lower RAM than "exact" on large datasets
+  n_jobs: -1
+  random_state: 42
+
+# Cross-validation schemes
+spatial_k: 5                   
+temporal_folds: 5              
+
+# Interpretation
+compute_shap: true
+shap_sample: 20000             
+
+# Features to use
+feature_cols:
+  - "NDVI"
+  - "LST"
+  - "FVC"
+  - "FOREST_DENSITY"
+  - "PRECIP"
+  - "PET"
+  - "D"
+  - "SPEI_3"
+  - "SPEI_6"
+  - "SPEI_12"
+  - "T2M"
+  - "T2M_MAX"
+  - "T2M_MIN"
+  - "FIRE_DAYS"
+  - "SRTM_ELEVATION"
