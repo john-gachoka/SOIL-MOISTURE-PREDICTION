@@ -1,0 +1,48 @@
+# src/configs/rf_baseline.yaml
+
+# Objective 2: Random Forest Baseline
+# Train: 1995-2014, Validate: 2015-2025
+# Target: SM_ROOTZONE (thickness-weighted mean of SM_L2, SM_L3, SM_L4)
+# Features: Climate + Vegetation + Terrain only. No SM layers (prevents leakage).
+
+model_type: "rf"
+run_id: "rf_baseline_v1"       # Custom run name, or null to auto-generate by timestamp
+
+# Hyperparameters for sklearn.ensemble.RandomForestRegressor
+params:
+  n_estimators: 300
+  max_depth: 20                # Limits tree depth to prevent overfitting and save RAM
+  min_samples_leaf: 5          # Smooths predictions for noisy 30m pixel data
+  max_features: "sqrt"         # Standard for RF regression
+  n_jobs: -1                   # Use all available CPU cores allocated by Slurm
+  random_state: 42
+
+# Cross-validation schemes
+spatial_k: 5                   # 5 horizontal bands (north-south) for spatial CV
+temporal_folds: 5              # 5 contiguous year chunks for temporal CV
+
+# Train/Valid split (if omitted, defaults to src.config.TRAIN_YEARS / VALID_YEARS)
+# train_years: [1995, 1996, ..., 2014]
+# valid_years: [2015, ..., 2025]
+
+# Interpretation
+compute_shap: true
+shap_sample: 20000             # Max rows to sample for SHAP (keeps memory bounded)
+
+# Features to use (must match keys in src.config.DEFAULT_FEATURES)
+feature_cols:
+  - "NDVI"
+  - "LST"
+  - "FVC"
+  - "FOREST_DENSITY"
+  - "PRECIP"
+  - "PET"
+  - "D"
+  - "SPEI_3"
+  - "SPEI_6"
+  - "SPEI_12"
+  - "T2M"
+  - "T2M_MAX"
+  - "T2M_MIN"
+  - "FIRE_DAYS"
+  - "SRTM_ELEVATION"

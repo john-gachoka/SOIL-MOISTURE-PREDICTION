@@ -1,0 +1,51 @@
+# src/configs/hindcast.yaml
+
+# Objective 2: Final Hindcast Model
+# Trained on historical data to generate the full 1995-2025 predicted stack.
+# This model uses the best performing architecture (XGBoost) to generate 
+# predictions over the entire timeseries.
+
+model_type: "xgb"
+run_id: "hindcast_final_v1"
+
+params:
+  n_estimators: 600            # Slightly more trees for the final production model
+  max_depth: 6
+  learning_rate: 0.03          # Smoother learning rate for final generalization
+  subsample: 0.8
+  colsample_bytree: 0.8
+  min_child_weight: 3
+  tree_method: "hist"
+  n_jobs: -1
+  random_state: 42
+
+# Cross-validation schemes
+spatial_k: 5
+temporal_folds: 5
+
+# Train on 1995-2014, validate on 2015-2025
+train_years: [1995, 1996, 1997, 1998, 1999, 2000, 2001, 2002, 2003, 2004, 
+              2005, 2006, 2007, 2008, 2009, 2010, 2011, 2012, 2013, 2014]
+valid_years: [2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]
+
+# Interpretation
+compute_shap: true
+shap_sample: 20000
+
+# Features to use
+feature_cols:
+  - "NDVI"
+  - "LST"
+  - "FVC"
+  - "FOREST_DENSITY"
+  - "PRECIP"
+  - "PET"
+  - "D"
+  - "SPEI_3"
+  - "SPEI_6"
+  - "SPEI_12"
+  - "T2M"
+  - "T2M_MAX"
+  - "T2M_MIN"
+  - "FIRE_DAYS"
+  - "SRTM_ELEVATION"
