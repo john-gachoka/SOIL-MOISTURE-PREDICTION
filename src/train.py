@@ -21,7 +21,7 @@ import argparse
 import os
 import sys
 import traceback
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -88,7 +88,7 @@ def apply_overrides(cfg: dict, overrides: list) -> dict:
 
 def main(argv=None) -> int:
     args = parse_args(argv)
-    print(f"[{datetime.utcnow().isoformat()}Z] src.train starting")
+    print(f"[{datetime.now(timezone.utc).isoformat()}] src.train starting")
     print(f"  config:  {args.config}")
     print(f"  cwd:     {os.getcwd()}")
     print(f"  python:  {sys.version.split()[0]}")
@@ -155,11 +155,11 @@ def main(argv=None) -> int:
         with open(fail_path, 'w') as f:
             f.write(f'{{"error": "training failed", '
                     f'"run_id": "{run_id}", '
-                    f'"timestamp": "{datetime.utcnow().isoformat()}Z"}}')
+                    f'"timestamp": "{datetime.now(timezone.utc).isoformat()}"}}')
         print(f"Failure marker: {fail_path}", file=sys.stderr)
         return 5
 
-    print(f"\n[{datetime.utcnow().isoformat()}Z] src.train finished OK")
+    print(f"\n[{datetime.now(timezone.utc).isoformat()}] src.train finished OK")
     print(f"  run_id: {result['run_id']}")
     print(f"  model:  {result['model_path']}")
     print(f"  cv:     {result['cv_metrics_path']}")
