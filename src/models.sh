@@ -41,17 +41,17 @@ mkdir -p data/predictions
 echo "=================================================="
 echo "STAGE 1: Training Random Forest Baseline..."
 echo "=================================================="
-python -u -m src.train --config src/configs/rf_baseline.yaml
+python -u -m src.train --config src/configs/rf_baseline.yaml --stride 2
 
 echo "=================================================="
 echo "STAGE 2: Training Tuned XGBoost..."
 echo "=================================================="
-python -u -m src.train --config src/configs/xgb_tuned.yaml
+python -u -m src.train --config src/configs/xgb_tuned.yaml --stride 2
 
 echo "=================================================="
 echo "STAGE 3: Training Final Hindcast Model..."
 echo "=================================================="
-python -u -m src.train --config src/configs/hindcast.yaml
+python -u -m src.train --config src/configs/hindcast.yaml --stride 2
 
 echo "=================================================="
 echo "ALL STAGES COMPLETE"

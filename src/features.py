@@ -191,10 +191,9 @@ def flatten_to_dataframe(ds: xr.Dataset,
         'y_coord':  y_coord.ravel(),
     })
 
-    # Every data variable becomes a column
+    # Every data variable becomes a column, cast to float32 to save RAM
     for name in ds.data_vars:
-        df[name] = ds[name].values.ravel()
-
+        df[name] = ds[name].values.ravel().astype('float32')
     return df
 
 
