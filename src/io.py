@@ -17,6 +17,11 @@ from src.config import PROCESSED_DIR, DERIVED_DIR, CRS, NODATA
 
 # ---------------- NetCDF stack loading ----------------
 
+STACK_ALIASES = {
+    'SRTM_ELEVATION': 'SRTM',
+}
+
+
 def load_stack(name: str,
                source: str = 'processed',
                var: Optional[str] = None) -> xr.DataArray:
@@ -38,11 +43,12 @@ def load_stack(name: str,
     xr.DataArray with dims (time, y, x) or (y, x) for static layers.
     """
     base = PROCESSED_DIR if source == 'processed' else DERIVED_DIR
+    file_prefix = STACK_ALIASES.get(name, name)
 
     # Try QA-masked version first, fall back to plain
     candidates = [
-        base / f'{name}_stack_qa.nc',
-        base / f'{name}_stack.nc',
+        base / f'{file_prefix}_stack_qa.nc',
+        base / f'{file_prefix}_stack.nc',
     ]
     path = next((p for p in candidates if p.exists()), None)
     if path is None:
