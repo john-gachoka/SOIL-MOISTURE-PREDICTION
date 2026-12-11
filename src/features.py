@@ -9,8 +9,9 @@ Responsibilities:
       SM_L2, SM_L3, SM_L4 (weights from src.config.TARGET_WEIGHTS).
     - Align all stacks onto the target grid and time axis.
     - Flatten (time, y, x) into a tidy pandas DataFrame.
-    - Apply QA: drop rows where the target is NaN, drop rows where any
-      feature is NaN, drop rows outside the target's valid footprint.
+    - Apply QA: drop rows where the target is NaN, drop rows where core
+      features are NaN. Allow auxiliary features (FIRE_DAYS, SPEI) to
+      contain NaNs so we do not lose 99% of the dataset.
     - Produce a coverage report before any model sees the data.
     - Produce spatial-block and temporal split assignments.
 
@@ -25,7 +26,7 @@ Public API:
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, List, Optional, Sequence, Tuple
 
@@ -50,25 +51,29 @@ def build_rootzone_target() -> xr.DataArray:
     """
     Return SM_ROOTZONE as a thickness-weighted mean of SM_L2, SM_L3, SM_L4.
 
-    The three input layers come from data/processed/ via src.io.load_stack,
-    which returns (time, y, x) DataArrays with 'year' and 'season' coords.
-    The output DataArray has the same coords and dims.
+    Handles NaNs by re-weighting based on available layers. If a pixel has
+    SM_L2 and SM_L3 but not SM_L4, the weights are normalized over the
+    valid layers rather than dropping the pixel entirely.
     """
-    accum  = None
+    accum = None
     weight = None
     for name in TARGET_LAYERS:
         da = load_stack(name, source='processed')
         w  = TARGET_WEIGHTS[name]
-        term = da * w
+        
+        # Where this layer is valid, add its weighted contribution
+        term = (da * w).fillna(0.0)
         accum = term if accum is None else accum + term
-        weight = w if weight is None else weight + w
+        
+        # Track the sum of weights for valid layers only
+        w_valid = xr.where(da.notnull(), w, 0.0)
+        weight = w_valid if weight is None else weight + w_valid
 
-    # weight should be 1.0 by construction; guard anyway
-    if not np.isclose(weight, 1.0, atol=1e-9):
-        raise RuntimeError(
-            f"TARGET_WEIGHTS sum to {weight}, expected 1.0. "
-            f"Check src.config.TARGET_WEIGHTS."
-        )
+    # Divide by the valid weight sum to get the weighted mean
+    accum = accum / weight
+    
+    # Set back to NaN where no layers are valid at all
+    accum = accum.where(weight > 0)
 
     accum = accum.rename(TARGET_NAME)
     accum.attrs = {
@@ -91,9 +96,8 @@ def _align_to_target(da: xr.DataArray, target: xr.DataArray,
     Align one feature DataArray to the target on (time, y, x).
 
     Uses left-join on target's time axis. If the feature has fewer time
-    steps than the target, the missing steps become NaN and are dropped
-    downstream by the NaN filter. If a feature is static (2D), broadcast
-    it across time.
+    steps than the target, the missing steps become NaN.
+    If a feature is static (2D), broadcast it across time.
     """
     if 'time' not in da.dims:
         # Static feature (e.g. SRTM_ELEVATION). Broadcast to target time.
@@ -128,7 +132,6 @@ def load_feature_stacks(features: Sequence[str],
     data_vars = {TARGET_NAME: target}
     for name in features:
         # Most features come from data/processed/ or data/derived/.
-        # load_stack tries processed first, then derived, then raises.
         try:
             da = load_stack(name, source='processed')
         except FileNotFoundError:
@@ -146,13 +149,7 @@ def flatten_to_dataframe(ds: xr.Dataset,
                          stride: int = 1) -> pd.DataFrame:
     """
     Convert the (time, y, x) Dataset into a tidy DataFrame with one row per
-    (time, y, x) sample. `stride` subsamples the grid (stride=2 keeps every
-    second pixel in x and y) for memory-bounded experimentation; stride=1
-    keeps everything.
-
-    Columns:
-        time_idx, year, season, y_idx, x_idx, x_coord, y_coord,
-        SM_ROOTZONE, <every feature>
+    (time, y, x) sample. `stride` subsamples the grid.
     """
     if stride < 1:
         raise ValueError(f"stride must be >= 1, got {stride}")
@@ -208,16 +205,27 @@ def apply_qa(df: pd.DataFrame,
              dropna_features: bool = True) -> pd.DataFrame:
     """
     Drop rows that are not usable for training.
-
-    - Rows with NaN in the target are dropped if dropna_target.
-    - Rows with NaN in any feature column are dropped if dropna_features.
+    
+    We cannot drop rows where EVERY feature is NaN, otherwise we lose 99% of data.
+    Instead, we require the target and a set of core variables to be non-NaN,
+    and allow XGBoost to handle NaNs in the auxiliary features.
     """
     before = len(df)
+    
     if dropna_target:
         df = df[df[target_col].notna()]
+        
     if dropna_features:
-        mask = df[list(feature_cols)].notna().all(axis=1)
+        # Require core features to be present. 
+        # XGBoost handles NaNs natively for the rest.
+        core_features = ['NDVI', 'LST', 'FVC', 'FOREST_DENSITY', 'PRECIP', 'PET', 'D']
+        
+        # We only check core features that are actually in the feature list
+        check_cols = [c for c in core_features if c in feature_cols]
+        
+        mask = df[check_cols].notna().all(axis=1)
         df = df[mask]
+
     df = df.reset_index(drop=True)
     after = len(df)
     print(f"apply_qa: {before:,} -> {after:,} rows "
@@ -256,14 +264,7 @@ def spatial_blocks(df: pd.DataFrame, k: int = 5,
                    by: str = 'y_idx') -> pd.DataFrame:
     """
     Assign each pixel to one of k spatial blocks.
-
-    Default: horizontal bands along y_idx (north-south strips). That is
-    conservative for an equatorial mountain AOI because it preserves
-    the elevational gradient across folds rather than putting the
-    summit and the foothills in the same fold.
-
-    For a more general partition, set by='x_idx' for vertical strips,
-    or write a custom block function and pass the assignment in.
+    Default: horizontal bands along y_idx (north-south strips).
     """
     if by not in ('x_idx', 'y_idx'):
         raise ValueError(f"by must be 'x_idx' or 'y_idx', got {by}")
@@ -324,9 +325,6 @@ def report_coverage(df: pd.DataFrame,
                     tag: str = '') -> pd.DataFrame:
     """
     Write a coverage report of the post-QA training table.
-
-    Returns a DataFrame with per-(year, season) row counts and per-feature
-    non-null counts. Also writes the same content to a CSV under out_dir.
     """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -350,7 +348,7 @@ def report_coverage(df: pd.DataFrame,
         100.0 * per_feat['non_null_rows'] / per_feat['total_rows']
     ).round(2)
 
-    timestamp = datetime.utcnow().strftime('%Y%m%d_%H%M%S')
+    timestamp = datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')
     suffix = f'_{tag}' if tag else ''
     per_ts_path   = out_dir / f'coverage_by_timeslice{suffix}_{timestamp}.csv'
     per_feat_path = out_dir / f'coverage_by_feature{suffix}_{timestamp}.csv'

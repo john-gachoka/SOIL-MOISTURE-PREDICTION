@@ -5,7 +5,7 @@
 #SBATCH --ntasks-per-node=1
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=300000
-#SBATCH --time=1-00:00:00
+#SBATCH --time=24:00:00
 #SBATCH --output=/scratch/lustre/users/johngachoka/SOIL-MOISTURE-PREDICTION/outputs/logs/slurm_%x_%j.out
 #SBATCH --error=/scratch/lustre/users/johngachoka/SOIL-MOISTURE-PREDICTION/outputs/logs/slurm_%x_%j.err
 
