@@ -13,6 +13,7 @@ Obj-2 revision:
     - Replaces DEFAULT_FEATURES with the leakage-free set agreed for
       Objective 2: climate + vegetation + terrain only. No SM layers.
     - Drops DEFAULT_TARGET, which is superseded by TARGET_NAME.
+    - Adds LAG_FEATURES for temporal memory.
 """
 
 from pathlib import Path
@@ -92,6 +93,15 @@ DEFAULT_FEATURES = [
     'T2M_MIN',
     'FIRE_DAYS',
     'SRTM_ELEVATION',
+]
+
+# Temporal memory features to compute via shift(1)
+LAG_FEATURES = [
+    'NDVI',
+    'PRECIP',
+    'D',
+    'LST',
+    'T2M'
 ]
 
 # ---------------- ML defaults (overridable via YAML) ----------------

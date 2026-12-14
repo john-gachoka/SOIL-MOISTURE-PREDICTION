@@ -8,6 +8,7 @@ Responsibilities:
     - Build the root-zone target as a thickness-weighted mean of
       SM_L2, SM_L3, SM_L4 (weights from src.config.TARGET_WEIGHTS).
     - Align all stacks onto the target grid and time axis.
+    - Generate temporal lag features (e.g. NDVI_lag1) to capture memory.
     - Flatten (time, y, x) into a tidy pandas DataFrame.
     - Apply QA: drop rows where the target is NaN, drop rows where core
       features are NaN. Allow auxiliary features (FIRE_DAYS, SPEI) to
@@ -37,7 +38,7 @@ import xarray as xr
 from src.config import (
     PROCESSED_DIR, DERIVED_DIR, RAW_DIR,
     TARGET_LAYERS, TARGET_WEIGHTS, TARGET_NAME,
-    DEFAULT_FEATURES, TRAIN_YEARS, VALID_YEARS,
+    DEFAULT_FEATURES, LAG_FEATURES, TRAIN_YEARS, VALID_YEARS,
     SEASONS, CRS, ML_DIR,
 )
 from src.io import load_stack
@@ -105,9 +106,7 @@ def _align_to_target(da: xr.DataArray, target: xr.DataArray,
         da = da.assign_coords(year=('time', target.year.values),
                               season=('time', target.season.values))
 
-    # Align spatial dims: use target's x, y. Interpolate if the feature
-    # grid differs. Bilinear is safe for continuous features and only
-    # used if the grids actually differ; if identical, this is a no-op.
+    # Align spatial dims: use target's x, y.
     if not (np.array_equal(da.x.values, target.x.values)
             and np.array_equal(da.y.values, target.y.values)):
         da = da.interp(x=target.x, y=target.y, method='linear')
@@ -128,16 +127,25 @@ def load_feature_stacks(features: Sequence[str],
     """
     Load every feature in `features`, align to `target`, return Dataset.
     The target is included in the Dataset under TARGET_NAME.
+    Also generates lag-1 features for LAG_FEATURES.
     """
     data_vars = {TARGET_NAME: target}
     for name in features:
-        # Most features come from data/processed/ or data/derived/.
         try:
             da = load_stack(name, source='processed')
         except FileNotFoundError:
             da = load_stack(name, source='derived')
         da = _align_to_target(da, target, name)
         data_vars[name] = da
+
+    # Add lag-1 features to capture temporal memory
+    for name in LAG_FEATURES:
+        if name in data_vars:
+            lag_name = f"{name}_lag1"
+            lag_da = data_vars[name].shift(time=1)
+            lag_da = lag_da.rename(lag_name)
+            data_vars[lag_name] = lag_da
+
     return xr.Dataset(data_vars)
 
 
@@ -206,9 +214,8 @@ def apply_qa(df: pd.DataFrame,
     """
     Drop rows that are not usable for training.
     
-    We cannot drop rows where EVERY feature is NaN, otherwise we lose 99% of data.
-    Instead, we require the target and a set of core variables to be non-NaN,
-    and allow XGBoost to handle NaNs in the auxiliary features.
+    We only require the target and basic vegetation to be present.
+    We allow NaNs in climate and aux features because XGBoost handles them.
     """
     before = len(df)
     
@@ -216,9 +223,9 @@ def apply_qa(df: pd.DataFrame,
         df = df[df[target_col].notna()]
         
     if dropna_features:
-        # Require core features to be present. 
+        # Require only core vegetation features. 
         # XGBoost handles NaNs natively for the rest.
-        core_features = ['NDVI', 'LST', 'FVC', 'FOREST_DENSITY', 'PRECIP', 'PET', 'D']
+        core_features = ['NDVI', 'FVC', 'FOREST_DENSITY']
         
         # We only check core features that are actually in the feature list
         check_cols = [c for c in core_features if c in feature_cols]
@@ -275,18 +282,6 @@ def spatial_blocks(df: pd.DataFrame, k: int = 5,
     df = df.copy()
     df['spatial_fold'] = fold.astype('int16')
     return df
-
-
-def spatial_folds_for_pixels(ny: int, k: int = 5,
-                             by: str = 'y_idx') -> np.ndarray:
-    """
-    Return an (ny, nx) int16 array of fold ids, useful for plotting the
-    fold layout. Does not depend on df; only uses grid shape.
-    """
-    raise NotImplementedError(
-        "Pixel-grid fold layout: call spatial_blocks on the dataframe "
-        "and pivot back if needed."
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -378,14 +373,10 @@ def build_feature_table(features: Optional[Sequence[str]] = None,
     Steps:
         1. Build SM_ROOTZONE from SM_L2, SM_L3, SM_L4.
         2. Load every feature, align to target grid and time.
-        3. Flatten to a tidy DataFrame.
-        4. Apply QA: drop rows with NaN target, then NaN features.
-        5. Optionally write a coverage report.
-
-    Returns:
-        df  - post-QA DataFrame with one row per usable sample
-        ds  - the aligned (time, y, x) Dataset (pre-flatten), for
-              downstream mapping of predictions.
+        3. Generate lag features.
+        4. Flatten to a tidy DataFrame.
+        5. Apply QA.
+        6. Optionally write a coverage report.
     """
     if features is None:
         features = DEFAULT_FEATURES
@@ -396,14 +387,19 @@ def build_feature_table(features: Optional[Sequence[str]] = None,
     print(f"Loading and aligning {len(features)} features...")
     ds = load_feature_stacks(features, target)
 
+    # Extract the list of all columns including generated lag features
+    all_cols = list(ds.data_vars)
+    # Remove target from the feature list for QA
+    feature_cols_with_lags = [c for c in all_cols if c != TARGET_NAME]
+
     print(f"Flattening to a tidy table (stride={stride})...")
     df = flatten_to_dataframe(ds, stride=stride)
     print(f"  raw rows: {len(df):,}")
 
-    df = apply_qa(df, feature_cols=list(features), target_col=TARGET_NAME)
+    df = apply_qa(df, feature_cols=feature_cols_with_lags, target_col=TARGET_NAME)
 
     if write_coverage:
-        report_coverage(df, feature_cols=list(features),
+        report_coverage(df, feature_cols=feature_cols_with_lags,
                         target_col=TARGET_NAME, tag=coverage_tag)
 
     return df, ds
