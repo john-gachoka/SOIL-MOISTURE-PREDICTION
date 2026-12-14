@@ -9,7 +9,7 @@ Responsibilities:
     - Temporal cross-validation.
     - Final model fitting on the training window.
     - SHAP computation on a bounded sample.
-    - Prediction onto the full (time, y, x) grid.
+    - Prediction onto the full (time, y, x) grid with bias correction.
     - A single orchestrator (`run_training`) driven by a config dict.
 
 All results are written to disk with a run-id tag so that repeated runs
@@ -21,9 +21,12 @@ from __future__ import annotations
 import json
 import time
 import warnings
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+import os
+import tempfile
+import shutil
 
 import joblib
 import numpy as np
@@ -241,12 +244,6 @@ def compute_shap(model,
                  feature_names: Sequence[str]) -> Dict[str, Any]:
     """
     Compute SHAP values on a bounded sample.
-
-    Uses TreeExplainer for tree-based models (RF, XGB). Returns a dict with:
-        values:      (n_samples, n_features) array of SHAP values
-        base_value:  scalar or vector
-        feature_names: list of column names
-        importance:  DataFrame sorted by mean |SHAP|
     """
     if not HAS_SHAP:
         raise RuntimeError(
@@ -262,8 +259,6 @@ def compute_shap(model,
     sv = explainer.shap_values(X_explain, check_additivity=False)
     sv = np.asarray(sv)
     if sv.ndim == 3:
-        # Some XGBoost/SHAP combinations return (n, features, n_targets).
-        # For a single-output regressor, squeeze the trailing dimension.
         sv = sv[..., 0]
     mean_abs = np.mean(np.abs(sv), axis=0)
     importance = (
@@ -289,8 +284,6 @@ def _sample_for_shap(df: pd.DataFrame,
                      ) -> Tuple[np.ndarray, np.ndarray]:
     """
     Sample rows for SHAP background and explanation sets.
-    Returns (X_background, X_explain), each of shape (n_bg or n_exp, n_feat).
-    The background is half the size of the explanation set.
     """
     n = min(n, len(df))
     rng = np.random.default_rng(seed)
@@ -312,9 +305,7 @@ def predict_map(model,
                 feature_cols: Sequence[str]) -> xr.DataArray:
     """
     Apply the model to every (time, y, x) in `ds`.
-
-    Returns an xr.DataArray named 'SM_PRED' with the same coords as ds.
-    NaNs in the feature stack propagate as NaNs in the prediction.
+    Applies a variance-correction to remove shrinkage bias.
     """
     nt = ds.sizes['time']
     ny = ds.sizes['y']
@@ -333,6 +324,18 @@ def predict_map(model,
     y_pred = np.full(X.shape[0], np.nan, dtype='float32')
     if valid.any():
         y_pred[valid] = model.predict(X[valid]).astype('float32')
+
+    # Bias Correction: Tree models pull extreme values toward the median.
+    # We stretch the predictions to match the variance of the target.
+    y_mean = np.nanmean(y_pred)
+    y_std = np.nanstd(y_pred)
+    tgt_mean = np.nanmean(ds[TARGET_NAME].values)
+    tgt_std = np.nanstd(ds[TARGET_NAME].values)
+    
+    if y_std > 0:
+        scale = tgt_std / y_std
+        y_pred = (y_pred - y_mean) * scale + tgt_mean
+        print(f"  Bias correction applied. Scaling factor: {scale:.3f}")
 
     pred = xr.DataArray(
         y_pred.reshape(nt, ny, nx),
@@ -361,26 +364,6 @@ def run_training(cfg: Dict[str, Any],
                  ds_full: xr.Dataset) -> Dict[str, Any]:
     """
     Full training pipeline for one config.
-
-    Parameters
-    ----------
-    cfg : dict
-        Must contain 'model_type' ('rf' or 'xgb'), optionally 'params',
-        'feature_cols', 'run_id', 'spatial_k', 'temporal_folds',
-        'shap_sample'.
-    df_train : DataFrame
-        Rows for fitting and CV.
-    df_valid : DataFrame
-        Rows for the temporal holdout (2015-2025 by default). Used only for
-        a final validation metric, not for CV.
-    ds_full : xr.Dataset
-        The aligned (time, y, x) Dataset, used for producing the
-        prediction stack.
-
-    Returns
-    -------
-    dict with keys: run_id, model_path, cv_metrics_path, shap_path,
-    pred_path, run_log_path, metrics_summary.
     """
     from src.features import spatial_blocks, temporal_folds
 
@@ -392,13 +375,17 @@ def run_training(cfg: Dict[str, Any],
         )
     factory = MODEL_FACTORY[model_type]
     params  = cfg.get('params', {})
-    feature_cols = cfg.get('feature_cols', DEFAULT_FEATURES)
+    
+    # We must dynamically fetch the features from ds_full because 
+    # the config only lists the base features, not the generated lags.
+    feature_cols = [c for c in ds_full.data_vars if c != TARGET_NAME]
+    
     run_id = cfg.get('run_id') or (
         f"{model_type}_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}"
     )
     print(f"\n=== run_training: {run_id} ===")
     print(f"  model_type:   {model_type}")
-    print(f"  features:     {len(feature_cols)}")
+    print(f"  features:     {len(feature_cols)} (including lags)")
     print(f"  train rows:   {len(df_train):,}")
     print(f"  valid rows:   {len(df_valid):,}")
 
@@ -439,8 +426,19 @@ def run_training(cfg: Dict[str, Any],
     model = train_final(df_train, factory, params,
                         feature_cols=feature_cols)
     model_path = MODELS_DIR / f'{run_id}_model.joblib'
-    joblib.dump(model, model_path)
-    print(f"Model saved -> {model_path}")
+    
+    # --- LUSTRE SAFE SAVE ---
+    try:
+        joblib.dump(model, model_path)
+        print(f"Model saved -> {model_path}")
+    except OSError as e:
+        print(f"Direct save to Lustre failed ({e}). Using /tmp fallback...")
+        tmp_fd, tmp_path = tempfile.mkstemp(suffix='.joblib')
+        os.close(tmp_fd)
+        joblib.dump(model, tmp_path)
+        shutil.copyfile(tmp_path, model_path)
+        os.remove(tmp_path)
+        print(f"Model saved via /tmp -> {model_path}")
 
     # SHAP on a bounded sample
     shap_path = None
@@ -500,7 +498,7 @@ def run_training(cfg: Dict[str, Any],
             'shap_importance': str(imp_path) if shap_importance_df is not None else None,
             'predictions':     str(pred_path),
         },
-        'started_at':     datetime.utcnow().isoformat() + 'Z',
+        'started_at':     datetime.now(timezone.utc).isoformat(),
     }
     run_log_path = RUN_LOG_DIR / f'{run_id}.json'
     with open(run_log_path, 'w') as f:
